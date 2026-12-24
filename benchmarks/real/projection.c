@@ -1,5 +1,8 @@
 #define main llama2_original_main
-#include "run.c"
+#ifndef STRATA_ENGINE_SOURCE
+#define STRATA_ENGINE_SOURCE "run.c"
+#endif
+#include STRATA_ENGINE_SOURCE
 #undef main
 
 #include <float.h>
@@ -303,6 +306,7 @@ static int self_test(void) {
     return mismatches != 0 || bound_violations != 0;
 }
 
+#ifndef STRATA_EMBEDDED
 int main(int argc, char **argv) {
     if (FLT_RADIX != 2 || FLT_MANT_DIG != 24 ||
         DBL_MANT_DIG != 53 || FLT_EVAL_METHOD != 0 ||
@@ -416,3 +420,5 @@ int main(int argc, char **argv) {
 
     return mismatches != 0 || bound_violations != 0;
 }
+
+#endif

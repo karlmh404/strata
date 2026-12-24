@@ -41,3 +41,29 @@ https://huggingface.co/karpathy/tinyllamas
 
 Upstream dependencies and model checkpoints are not
 included in this repository.
+
+## Independent generation
+
+Build and run:
+
+    benchmarks/real/build_generation.sh
+
+    ./build/strata-generation \
+        models/stories260K.bin \
+        models/tok512.bin
+
+The benchmark compares dense greedy generation against
+Strata-driven generation. The dense classifier is bypassed
+when Strata is enabled.
+
+Both paths independently select subsequent tokens.
+
+The experiment compares complete token-decision traces,
+projection latency and end-to-end decoding throughput.
+
+Initialization and warmup are excluded from measured time.
+Execution order alternates to reduce systematic bias.
+
+The reference uses controlled scalar floating-point arithmetic.
+This benchmark is not a comparison against production
+optimized inference engines.
