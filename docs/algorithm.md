@@ -88,3 +88,29 @@ is discovered.
 The strategy reduces certification overhead and exact
 evaluations without introducing approximation errors
 within the supported integer domain.
+
+## Floating-point residual certification
+
+Weights are quantized using independent row-wise scales.
+
+The projection error is decomposed into weight residual
+and activation residual contributions. Both contributions
+are bounded over groups of 16 elements.
+
+An additional conservative term accounts for FP32
+multiplication and accumulation error.
+
+Interval calculations use outward rounding in FP64.
+
+The implementation assumes binary32 and binary64 arithmetic,
+round-to-nearest mode, gradual underflow and no reassociation
+or floating-point contraction in the reference projection.
+
+The validation harness audits every computed interval
+against the corresponding dense reference logit.
+
+The numerical self-test covers ties, zero activations,
+subnormal inputs, large values and partial groups.
+
+This is empirical validation within the supported domain,
+not equivalence to every floating-point inference backend.
