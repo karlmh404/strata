@@ -8,6 +8,7 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #ifdef __AVX2__
@@ -103,6 +104,7 @@ public:
     int dim;
     int scale;
     int groups;
+    int global_residual = 0;
 
     std::vector<int16_t> weights;
     std::vector<int8_t> coarse;
@@ -136,6 +138,7 @@ public:
                 coarse[k] = static_cast<int8_t>(q);
 
                 int r = std::abs(value - scale * q);
+                global_residual = std::max(global_residual, r);
 
                 std::size_t g =
                     std::size_t(i) * groups + j / group_size;
@@ -231,6 +234,79 @@ public:
 
         return best;
     }
+    Result select_staged(const int16_t* query) const {
+        std::vector<i64> magnitudes(groups, 0);
+        std::vector<i64> approximate(vocab);
+
+        i64 magnitude = 0;
+
+        for (int j = 0; j < dim; ++j) {
+            int value = std::abs(int(query[j]));
+            magnitude += value;
+            magnitudes[j / group_size] += value;
+        }
+
+        const i64 global_error = global_residual * magnitude;
+
+        int seed = 0;
+
+        for (int i = 0; i < vocab; ++i) {
+            approximate[i] = scale * dot(
+                coarse.data() + std::size_t(i) * dim,
+                query,
+                dim
+            );
+
+            if (approximate[i] > approximate[seed]) {
+                seed = i;
+            }
+        }
+
+        Result best{
+            seed,
+            dot(weights.data() + std::size_t(seed) * dim, query, dim),
+            1
+        };
+
+        auto cannot_win = [&](int token, i64 upper) {
+            return upper < best.score ||
+                (upper == best.score && token > best.token);
+        };
+
+        for (int i = 0; i < vocab; ++i) {
+            if (i == seed ||
+                cannot_win(i, approximate[i] + global_error)) {
+                continue;
+            }
+
+            i64 error = 0;
+
+            for (int g = 0; g < groups; ++g) {
+                error += residual[std::size_t(i) * groups + g]
+                    * magnitudes[g];
+            }
+
+            if (cannot_win(i, approximate[i] + error)) {
+                continue;
+            }
+
+            ++best.candidates;
+
+            i64 score = dot(
+                weights.data() + std::size_t(i) * dim,
+                query,
+                dim
+            );
+
+            if (score > best.score ||
+                (score == best.score && i < best.token)) {
+                best.token = i;
+                best.score = score;
+            }
+        }
+
+        return best;
+    }
 };
 
 int main(int argc, char** argv) {
@@ -244,6 +320,9 @@ int main(int argc, char** argv) {
         std::cerr << "Invalid benchmark parameters\n";
         return 2;
     }
+
+    const bool staged =
+        argc > 5 && std::string(argv[5]) == "staged";
 
     Projection projection(vocab, dim, shift);
 
@@ -294,7 +373,9 @@ int main(int argc, char** argv) {
 
         auto run_strata = [&]() {
             auto start = Clock::now();
-            strata = projection.select(query.data());
+            strata = staged
+                ? projection.select_staged(query.data())
+                : projection.select(query.data());
             auto end = Clock::now();
 
             if (q >= 0) {
@@ -340,6 +421,7 @@ int main(int argc, char** argv) {
     std::cout << "Dimensions:      " << dim << "\n";
     std::cout << "Queries:         " << queries << "\n";
     std::cout << "Shift:           " << shift << "\n";
+    std::cout << "Method:          " << (staged ? "staged" : "grouped") << "\n";
     std::cout << "Reference:       " << reference_ms / queries
               << " ms/query\n";
     std::cout << "Strata:          " << strata_ms / queries

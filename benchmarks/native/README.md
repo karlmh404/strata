@@ -33,3 +33,20 @@ establish a performance improvement.
 
 This experiment does not yet represent floating-point LLM
 inference or end-to-end generation.
+
+## Certification strategies
+
+Two strategies are available:
+
+    ./build/strata-bench 32768 1536 64 6 grouped
+    ./build/strata-bench 32768 1536 64 6 staged
+
+The staged strategy evaluates an exact incumbent before
+applying global and grouped residual bounds.
+
+For a larger synthetic experiment:
+
+    ./build/strata-bench 151936 1536 32 6 staged
+
+The larger configuration matches the output projection
+dimensions of Qwen2.5-1.5B, but does not use its weights.

@@ -54,3 +54,37 @@ tie-breaking matches the reference implementation.
 The current implementation establishes algorithmic correctness
 for the supported integer domain. It does not yet demonstrate
 a runtime improvement or equivalence to floating-point models.
+
+## Staged certification
+
+The native implementation supports a hierarchical
+certification strategy.
+
+A global residual bound is computed from the maximum
+absolute residual across the weight matrix and the L1
+norm of the query.
+
+The candidate with the highest approximate score is
+evaluated exactly to establish an initial incumbent.
+
+Candidates are then processed in three stages:
+
+1. Global residual bound.
+2. Grouped residual bound.
+3. Exact integer evaluation.
+
+A candidate is rejected whenever its upper bound cannot
+improve the current incumbent.
+
+If the upper bound equals the incumbent score, the
+candidate may also be rejected when its index is greater
+than the incumbent index.
+
+This preserves deterministic first-maximum tie-breaking.
+
+The incumbent is updated whenever a better candidate
+is discovered.
+
+The strategy reduces certification overhead and exact
+evaluations without introducing approximation errors
+within the supported integer domain.
