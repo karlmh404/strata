@@ -37,3 +37,19 @@ from 369.526 to 2.870. Median paired projection speedup was 2.616x
 and decode speedup was 1.175x, both winning eight out of eight rounds.
 The packed and tiled median decoding rates were 24.67 and 29.16
 tokens/s respectively.
+
+## Blockwise INT8 comparison on Intel N95
+
+At commit 4685c63, the projection-only benchmark on the dense
+trajectory produced these results (six paired rounds).
+
+| Model | Packed FP32 us | Block INT8 us | Strata us | Strata vs block INT8 | Block INT8 mismatches | Strata mismatches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stories15M | 3204.48 | 1266.99 | 1049.69 | 1.218x | 0/192 | 0/192 |
+| Stories42M | 5763.52 | 2270.61 | 1944.08 | 1.165x | 1/192 | 0/192 |
+
+The larger model required 81,920,000 bytes for the tiled INT8 and
+original FP32 weight payload, versus 18,432,000 for the standalone
+blockwise INT8 classifier. Metadata, temporary allocations and other
+model weights are excluded. The latter is an approximate control,
+not a production inference engine.

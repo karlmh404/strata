@@ -122,7 +122,7 @@ static void verify(Strata *s, Layout packed, float *x, float *out,
 
 static void edge_tests(void) {
     static const int dims[] = {1, 8, 14, 15, 16, 17, 18, 30, 63, 64, 65, 127,
-                               128, 384, 510, 511, 512, 513, 1024, 1536, 2047, 2048};
+                               128, 384, 510, 511, 512, 513, 514, 768, 896, 1024, 1026, 1536, 2046, 2047, 2048};
     enum { V = 64 };
     float *w = malloc(V * 2048 * sizeof(float));
     if (!w) abort();
@@ -173,6 +173,43 @@ static void edge_tests(void) {
     }
     free(w);
     printf("Screen tests: %d cases, %zu interval checks, zero violations\n", cases, audit.rows);
+}
+
+// The long tiled path must exceed INT32_MAX on a single row without
+// overflowing. Check both signs and the non-multiple-of-512 tail.
+static void wide_dot_tests(void) {
+    const int widths[] = {514, 518, 768, 896, 1024, 1026, 1536, 2048};
+    size_t rows = 0;
+    for (size_t k = 0; k < sizeof(widths) / sizeof(*widths); ++k) {
+        int d = widths[k], vocab = 32;
+        float *w = malloc((size_t)vocab * d * sizeof(*w));
+        float *x = malloc((size_t)d * sizeof(*x));
+        if (!w || !x) abort();
+        for (int j = 0; j < d; ++j) {
+            x[j] = j % 2 ? -0.99999994f : 0.99999994f;
+            for (int i = 0; i < vocab; ++i)
+                w[(size_t)i * d + j] = i % 2 ? -x[j] : x[j];
+        }
+        Strata s = strata_create(w, vocab, d);
+        int8_t *packed = pack_i8(&s);
+        if (!packed) abort();
+        float ref[32];
+        int n = 0;
+        ScreenAudit audit = {0};
+        matmul(ref, x, w, d, vocab);
+        int token = tiled_select(&s, packed, x, &n, ref, &audit);
+        if (token != 0 || audit.violations || audit.dot_errors ||
+            audit.rows != (size_t)vocab ||
+            dot_portable(s.coarse, s.query, d) != (int64_t)d * 127 * 32767 ||
+            dot_portable(s.coarse + d, s.query, d) != -(int64_t)d * 127 * 32767)
+            abort();
+        rows += audit.rows;
+        free(packed);
+        strata_free(&s);
+        free(x);
+        free(w);
+    }
+    printf("Wide tiled overflow tests: %zu row checks, zero violations\n", rows);
 }
 
 typedef struct {
@@ -418,6 +455,7 @@ int STRATA_COMPARE_MAIN(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (self_test()) return 1;
     edge_tests();
+    wide_dot_tests();
     Transformer model;
     Tokenizer tok;
     build_transformer(&model, argv[1]);

@@ -31,7 +31,7 @@ keeps all representations in memory. Packed FP32 requires another 4 bytes
 per weight and Tiled AVX2 another byte per weight on top of the original
 Strata data. An application can discard unused copies.
 
-The tiled layout supports even dimensions through 512 and vocabulary sizes
+The tiled layout supports even dimensions through 2048 and vocabulary sizes
 divisible by 32. Other shapes use Screen AVX2 and the program reports that
 fallback. The common selector supports dimensions 1 through 2048. Use
 compatible trusted llama2.c checkpoints and tokenizers with at least 128
@@ -99,7 +99,11 @@ decode window, and positions refining at least 10% of the vocabulary.
 
 Each 512-coordinate integer block has absolute sum at most
 512 * 127 * 32767 = 2,130,641,408, within signed int32. Longer rows
-accumulate blocks in int64. Convert the dot to binary64 or int64 before
+in Screen AVX2 accumulate blocks in int64. Tiled AVX2 widens each
+512-coordinate signed int32 block to binary64 and sums the widened
+blocks. The largest possible absolute sum across 2048 coordinates is
+8,522,565,632, well below the binary64 exact integer limit 2^53.
+Convert the dot to binary64 or int64 before
 adding the margin. Retain all rows with upper >= the highest lower bound.
 Refinement visits tiled candidates in ascending row order and updates on
 strict improvement. The seeded row-wise methods explicitly compare tied

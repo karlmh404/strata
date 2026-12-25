@@ -4,7 +4,7 @@
 // A tile holds 32 rows. For each column pair, keep the 2 bytes for
 // each row together so that madd computes 8 independent partial sums.
 static int8_t *pack_i8(const Strata *s) {
-    if (s->dim % 2 || s->dim > 512 || s->vocab % TILE) return NULL;
+    if (s->dim % 2 || s->dim > 2048 || s->vocab % TILE) return NULL;
     int8_t *packed = malloc((size_t)s->vocab * s->dim);
     if (!packed) abort();
     for (int i = 0; i < s->vocab; i += TILE) {
@@ -91,23 +91,39 @@ static int tiled_select(Strata *s, const int8_t *packed, float *x,
     const __m256d scale = _mm256_set1_pd(h);
     const __m256d tiny = _mm256_set1_pd(4.0 * d * FLT_MIN);
     for (int i = 0; i < s->vocab; i += TILE) {
-        __m256i sums[4] = {0};
-        for (int j = 0; j < d; j += 2, packed += 2 * TILE) {
-            int32_t pair;
-            memcpy(&pair, s->query + j, sizeof(pair));
-            __m256i q = _mm256_set1_epi32(pair);
+        // Each block has at most 512 products per row, so signed int32
+        // cannot overflow. Binary64 exactly represents the widened sums
+        // and their total over the supported 2048 coordinates.
+        __m256d totals[8] = {0};
+        for (int lo = 0; lo < d; lo += 512) {
+            int hi = lo + 512 < d ? lo + 512 : d;
+            __m256i sums[4] = {0};
+            for (int j = lo; j < hi; j += 2, packed += 2 * TILE) {
+                int32_t pair;
+                memcpy(&pair, s->query + j, sizeof(pair));
+                __m256i q = _mm256_set1_epi32(pair);
+                for (int k = 0; k < 4; ++k) {
+                    __m128i w = _mm_loadu_si128((const __m128i_u *)(packed + 16 * k));
+                    __m256i p = _mm256_madd_epi16(_mm256_cvtepi8_epi16(w), q);
+                    sums[k] = _mm256_add_epi32(sums[k], p);
+                }
+            }
             for (int k = 0; k < 4; ++k) {
-                __m128i w = _mm_loadu_si128((const __m128i_u *)(packed + 16 * k));
-                __m256i p = _mm256_madd_epi16(_mm256_cvtepi8_epi16(w), q);
-                sums[k] = _mm256_add_epi32(sums[k], p);
+                __m256d low = _mm256_cvtepi32_pd(_mm256_castsi256_si128(sums[k]));
+                __m256d high = _mm256_cvtepi32_pd(_mm256_extracti128_si256(sums[k], 1));
+                if (lo == 0) {
+                    totals[2*k] = low;
+                    totals[2*k + 1] = high;
+                } else {
+                    totals[2*k] = _mm256_add_pd(totals[2*k], low);
+                    totals[2*k + 1] = _mm256_add_pd(totals[2*k + 1], high);
+                }
             }
         }
         for (int k = 0; k < 4; ++k) {
             for (int b = 0; b < 2; ++b) {
                 int row = i + k * 8 + b * 4;
-                __m128i a = b ? _mm256_extracti128_si256(sums[k], 1)
-                              : _mm256_castsi256_si128(sums[k]);
-                __m256d scores = _mm256_cvtepi32_pd(a);
+                __m256d scores = totals[2*k + b];
                 __m256d unit = _mm256_mul_pd(scale, _mm256_loadu_pd(s->row_step + row));
                 __m256d lower = _mm256_sub_pd(
                     _mm256_mul_pd(_mm256_sub_pd(scores, delta), unit), tiny);

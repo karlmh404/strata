@@ -160,6 +160,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (self_test()) return 1;
     edge_tests();
+    wide_dot_tests();
     test_block_products();
     Transformer model;
     Tokenizer tok;
