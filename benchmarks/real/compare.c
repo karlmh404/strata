@@ -218,6 +218,8 @@ static int capture(Transformer *model, Tokenizer *tok, Strata *s, Layout packed,
     ScreenAudit audit = {0};
     int count = 0;
     int candidates[PROMPTS * STEPS];
+    long decode_rows = 0;
+    int decode_max = 0;
     int limit = pair ? PAIR_STEPS : STEPS;
     for (int p = 0; p < PROMPTS; ++p) {
         Prompt *a = items + p;
@@ -231,6 +233,18 @@ static int capture(Transformer *model, Tokenizer *tok, Strata *s, Layout packed,
             if (pair) {
                 candidates[count] = check_pair(s, packed, x, model->state.logits,
                                                ref, &audit);
+                // Match the timed window in decode_batch, including its first
+                // prediction from the final prompt token.
+                int decoding = pos + 1 >= a->length;
+                int rows = candidates[count];
+                if (decoding) {
+                    decode_rows += rows;
+                    if (rows > decode_max) decode_max = rows;
+                }
+                if (10L * rows >= s->vocab) {
+                    printf("Heavy refinement: prompt=%d pos=%d phase=%s rows=%d\n",
+                           p + 1, pos, decoding ? "decode" : "prefill", rows);
+                }
             } else {
                 verify(s, packed, x, model->state.logits, ref, &audit);
             }
@@ -251,6 +265,10 @@ static int capture(Transformer *model, Tokenizer *tok, Strata *s, Layout packed,
         printf("Tiled exact rows per decision: median=%d p95=%d max=%d\n",
                candidates[(count - 1) / 2], candidates[(95 * count - 1) / 100],
                candidates[count - 1]);
+        if (*generated) {
+            printf("Decode-only exact rows: decisions=%d mean=%.3f max=%d\n",
+                   *generated, (double)decode_rows / *generated, decode_max);
+        }
     }
     return count;
 }

@@ -77,6 +77,26 @@ logit is exactly representable in binary64, so these rounded bounds
 still contain that binary32 value. This argument targets the reference
 logits and makes no claim of outward rounding for real-valued dots.
 
+### Query-dependent rounding allowance
+
+The tiled selector tightens the FP32 rounding term. Since each activation
+coordinate satisfies |x_j| <= h (|q_j| + 1), we have
+
+    sum |w_j x_j| <= 128 a h (sum |q| + d).
+
+Using the same conservative FP32 rounding factor as above, the rounding
+allowance in units of a h is at most d (sum |q| + d) / 16384.
+Round this expression upward using integer arithmetic. The new tiled
+margin is
+
+    M = sum |q| + 128 d + ceil(d (sum |q| + d) / 16384).
+
+Keep the absolute underflow allowance unchanged. No change is made to
+the integer dot, exact FP32 accumulation order or tie-breaking. Screen C
+and Screen AVX2 retain the previous margin for comparison. The paired
+audit reports refinement counts over all captured positions, the timed
+decode window, and positions refining at least 10% of the vocabulary.
+
 Each 512-coordinate integer block has absolute sum at most
 512 * 127 * 32767 = 2,130,641,408, within signed int32. Longer rows
 accumulate blocks in int64. Convert the dot to binary64 or int64 before

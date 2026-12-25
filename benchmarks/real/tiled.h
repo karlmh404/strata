@@ -74,7 +74,11 @@ static int tiled_select(Strata *s, const int8_t *packed, float *x,
     if (!packed) return screen_select(s, x, 1, evaluated, ref, audit);
     int d = s->dim;
     double h = activation_step(x, d);
-    int64_t margin = 128LL * d + 2LL * d * d + query_l1(x, s->query, d, h);
+    int64_t l1 = query_l1(x, s->query, d, h);
+    // Bound the FP32 rounding error using sum |x| <= h * (l1 + d).
+    // Divide by a*h and round upward to whole integer-dot units.
+    int64_t rounding = (d * (l1 + d) + 16383) / 16384;
+    int64_t margin = 128LL * d + l1 + rounding;
     if (audit) {
         if (h != power_bound(x, d) / 32768.0) abort();
         for (int j = 0; j < d; ++j) {
