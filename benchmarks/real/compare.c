@@ -184,22 +184,56 @@ typedef struct {
     double projection[METHODS], decode[METHODS];
 } Timings;
 
+// In the two-method experiment, compare both kernels directly to the
+// upstream classifier and check every tiled interval and integer dot.
+static int check_pair(Strata *s, Layout packed, float *x, float *out,
+                      float *ref, ScreenAudit *audit) {
+    int n = 0;
+    int token = pick(DENSE, s, packed, x, ref, &n);
+    int baseline = packed_dense(s, packed.fp, x, out);
+    int actual = tiled_select(s, packed.i8, x, &n, ref, audit);
+    if (baseline != token || actual != token || n < 1 || n > s->vocab ||
+        memcmp(out, ref, (size_t)s->vocab * sizeof(float)) ||
+        audit->violations || audit->dot_errors) {
+        fprintf(stderr, "Pair audit failed: expected=%d packed=%d tiled=%d "
+                "bounds=%zu dots=%zu\n", token, baseline, actual,
+                audit->violations, audit->dot_errors);
+        exit(1);
+    }
+    return n;
+}
+
+enum { PAIR_ROUNDS = 8, PAIR_STEPS = 32 };
+
+static int compare_counts(const void *pa, const void *pb) {
+    int a = *(const int *)pa, b = *(const int *)pb;
+    return (a > b) - (a < b);
+}
+
 static int capture(Transformer *model, Tokenizer *tok, Strata *s, Layout packed,
-                   Prompt *items, float *features, int *expected, int *generated) {
+                   Prompt *items, float *features, int *expected, int *generated,
+                   int pair) {
     float *ref = malloc(sizeof(float) * s->vocab);
     if (!ref) abort();
     ScreenAudit audit = {0};
     int count = 0;
+    int candidates[PROMPTS * STEPS];
+    int limit = pair ? PAIR_STEPS : STEPS;
     for (int p = 0; p < PROMPTS; ++p) {
         Prompt *a = items + p;
         encode(tok, prompts[p], 1, 0, a->ids, &a->length);
-        if (a->length < 1 || a->length > STEPS) abort();
+        if (a->length < 1 || a->length > limit) abort();
         int token = a->ids[0];
-        for (int pos = 0; pos < STEPS; ++pos) {
+        for (int pos = 0; pos < limit; ++pos) {
             forward(model, token, pos);
             float *x = features + (size_t)count * s->dim;
             memcpy(x, model->state.x, sizeof(float) * s->dim);
-            verify(s, packed, x, model->state.logits, ref, &audit);
+            if (pair) {
+                candidates[count] = check_pair(s, packed, x, model->state.logits,
+                                               ref, &audit);
+            } else {
+                verify(s, packed, x, model->state.logits, ref, &audit);
+            }
             int next = dense_winner(ref, s->vocab);
             expected[count++] = a->next[pos] = next;
             ++a->steps;
@@ -209,16 +243,23 @@ static int capture(Transformer *model, Tokenizer *tok, Strata *s, Layout packed,
         }
     }
     free(ref);
-    printf("Model audit: %d decisions, %zu interval checks (2 per row), %zu bound violations, %zu dot errors\n",
-           count, audit.rows, audit.violations, audit.dot_errors);
+    if (audit.rows != (size_t)count * s->vocab * (pair ? 1 : 2)) abort();
+    printf("Model audit: %d decisions, %zu interval checks, %zu bound violations, "
+           "%zu dot errors\n", count, audit.rows, audit.violations, audit.dot_errors);
+    if (pair && count) {
+        qsort(candidates, count, sizeof(int), compare_counts);
+        printf("Tiled exact rows per decision: median=%d p95=%d max=%d\n",
+               candidates[(count - 1) / 2], candidates[(95 * count - 1) / 100],
+               candidates[count - 1]);
+    }
     return count;
 }
 
 static double replay(enum Method m, Strata *s, Layout packed, float *features,
-                     int count, int *expected, float *out, long *evals) {
+                     int count, int *expected, float *out, long *evals, int repeats) {
     *evals = 0;
     double start = seconds();
-    for (int rep = 0; rep < REPLAYS; ++rep) {
+    for (int rep = 0; rep < repeats; ++rep) {
         for (int i = 0; i < count; ++i) {
             int n;
             int next = pick(m, s, packed, features + (size_t)i * s->dim, out, &n);
@@ -229,7 +270,7 @@ static double replay(enum Method m, Strata *s, Layout packed, float *features,
             *evals += n;
         }
     }
-    return (seconds() - start) / REPLAYS;
+    return (seconds() - start) / repeats;
 }
 
 static double decode_batch(enum Method m, Transformer *model, Strata *s,
@@ -297,6 +338,55 @@ static void report(Timings *times, long *evals, int count, int generated) {
     }
 }
 
+// The eight-round comparison balances first and second place. Report
+// the ratios within rounds as well as the raw wall time of each method.
+static double pair_median(double *v) {
+    qsort(v, PAIR_ROUNDS, sizeof(*v), order);
+    return 0.5 * (v[PAIR_ROUNDS / 2 - 1] + v[PAIR_ROUNDS / 2]);
+}
+
+static void pair_bench(Transformer *model, Strata *s, Layout packed, Prompt *items,
+                       float *features, int *expected, int count, int generated) {
+    const enum Method methods[2] = {PACKED, TILED};
+    double proj[2][PAIR_ROUNDS], speed[2][PAIR_ROUNDS];
+    double proj_ratio[PAIR_ROUNDS], decode_ratio[PAIR_ROUNDS];
+    int pw = 0, dw = 0;
+    long evals[2];
+    printf("Paired run: %d prompts, %d generated tokens per round, one warmup\n",
+           PROMPTS, generated);
+    puts("Round    packed_us    tiled_us    packed_tok/s    tiled_tok/s");
+    for (int r = -1; r < PAIR_ROUNDS; ++r) {
+        // Keep the projection replays outside the timed decode pair.
+        for (int k = 0; k < 2; ++k) {
+            int m = k ^ (r & 1);
+            double t = replay(methods[m], s, packed, features, count, expected,
+                              model->state.logits, &evals[m], 2);
+            if (r >= 0) proj[m][r] = 1e6 * t / count;
+        }
+        for (int k = 0; k < 2; ++k) {
+            int m = k ^ (r & 1);
+            double t = decode_batch(methods[m], model, s, packed, items);
+            if (r >= 0) speed[m][r] = generated / t;
+        }
+        if (r < 0) continue;
+        proj_ratio[r] = proj[0][r] / proj[1][r];
+        decode_ratio[r] = speed[1][r] / speed[0][r];
+        pw += proj_ratio[r] > 1;
+        dw += decode_ratio[r] > 1;
+        printf("%5d %12.2f %11.2f %15.2f %14.2f\n", r + 1, proj[0][r],
+               proj[1][r], speed[0][r], speed[1][r]);
+    }
+    puts("Independent generation: zero token mismatches");
+    printf("Tiled mean exact rows: %.3f of %d\n", (double)evals[1] / (2 * count), s->vocab);
+    for (int i = 0; i < 2; ++i) {
+        printf("%-12s median projection %.2f us, median decode %.2f tokens/s\n",
+               names[methods[i]], pair_median(proj[i]), pair_median(speed[i]));
+    }
+    printf("Tiled vs packed: projection %.3fx (%d/%d wins), decode %.3fx (%d/%d wins)\n",
+           pair_median(proj_ratio), pw, PAIR_ROUNDS, pair_median(decode_ratio),
+           dw, PAIR_ROUNDS);
+}
+
 int main(int argc, char **argv) {
     if (argc != 3 || FLT_RADIX != 2 || FLT_MANT_DIG != 24 ||
         DBL_MANT_DIG != 53 || FLT_EVAL_METHOD != 0 ||
@@ -320,10 +410,19 @@ int main(int argc, char **argv) {
     if (!features) abort();
     Prompt items[PROMPTS] = {0};
     int expected[PROMPTS * STEPS], generated = 0;
-    int count = capture(&model, &tok, &s, packed, items, features, expected, &generated);
+    int pair = getenv("STRATA_PAIR_ONLY") != NULL;
+    if (pair && !packed.i8) {
+        fputs("Paired run needs the tiled kernel for this shape.\n", stderr);
+        return 2;
+    }
+    int count = capture(&model, &tok, &s, packed, items, features, expected,
+                        &generated, pair);
     if (!count || !generated) return 1;
 
-    if (getenv("STRATA_AUDIT_ONLY")) {
+    if (pair || getenv("STRATA_AUDIT_ONLY")) {
+        if (pair && !getenv("STRATA_AUDIT_ONLY")) {
+            pair_bench(&model, &s, packed, items, features, expected, count, generated);
+        }
         free(features);
         free(packed.fp);
         free(packed.i8);
@@ -338,7 +437,7 @@ int main(int argc, char **argv) {
         for (int k = 0; k < METHODS; ++k) {
             int m = (r + METHODS + ((r & 1) ? METHODS - 1 - k : k)) % METHODS;
             double proj = replay(m, &s, packed, features, count, expected,
-                                 model.state.logits, &evals[m]);
+                                 model.state.logits, &evals[m], REPLAYS);
             double dec = decode_batch(m, &model, &s, packed, items);
             if (r >= 0) {
                 times[r].projection[m] = proj;
