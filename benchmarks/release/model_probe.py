@@ -75,8 +75,8 @@ class Native:
             self.lib.st_plan_destroy(plan)
 
 
-def cases(count):
-    rng = random.Random(4201)
+def cases(count, seed=4201, shuffle=False):
+    rng = random.Random(seed)
     names = ("fuel", "handling", "inspection", "transport")
     for _ in range(count):
         values = [rng.randrange(100, 1000) for _ in names]
@@ -84,23 +84,76 @@ def cases(count):
         rows = [[rng.randrange(50, 900)] + [c + rng.randrange(0, 4)
                 for c in shared] for _ in range(3)]
         question = "Unit costs: " + ", ".join(f"{n}={v}" for n, v in zip(names, values)) + ".\n"
-        for label, row in zip("ABC", rows):
+        options = list(zip("ABC", rows))
+        if shuffle:
+            rng.shuffle(options)
+        for label, row in options:
+            fields = list(zip(names, row[1:]))
+            if shuffle:
+                rng.shuffle(fields)
             question += (f"Option {label}: fixed cost {row[0]}, plus "
-                         + ", ".join(f"{m} units of {n}" for n, m in zip(names, row[1:]))
+                         + ", ".join(f"{m} units of {n}" for n, m in fields)
                          + ".\n")
         question += "Which option has the lowest total cost? Ties favor the earliest letter."
         exact = [r[0]+sum(a*v for a, v in zip(r[1:], values)) for r in rows]
         yield question, rows, values, min(range(3), key=exact.__getitem__)
 
 
-def parse_program(text):
-    rows = json.loads(text.strip())
-    if not isinstance(rows, list) or len(rows) != 3:
-        raise ValueError("Expected three rows")
-    if any(not isinstance(r, list) or len(r) != 5 or
-           any(type(a) is not int or abs(a) > 10000 for a in r) for r in rows):
-        raise ValueError("Invalid program")
-    return rows
+def json_payload(text):
+    """Allow a single complete JSON fence; never recover missing data."""
+    text = text.strip()
+    fence = re.fullmatch(r"```(?:json)?\s*\n?(.*?)\s*```", text, re.S | re.I)
+    return json.loads(fence.group(1).strip() if fence else text)
+
+
+def number(value, limit=10000):
+    if type(value) is str and re.fullmatch(r"-?(0|[1-9][0-9]*)", value):
+        value = int(value)
+    if type(value) is not int or abs(value) > limit:
+        raise ValueError("Invalid integer")
+    return value
+
+
+def parse_program(text, count=3):
+    rows = json_payload(text)
+    if not isinstance(rows, list) or len(rows) != count:
+        raise ValueError(f"Expected {count} rows")
+    if any(not isinstance(r, list) or len(r) != 5 for r in rows):
+        raise ValueError("Invalid program shape")
+    return [[number(v) for v in r] for r in rows]
+
+
+def parse_inheritance(text):
+    """Null in B/C is a reference to the same field of A, not zero."""
+    rows = json_payload(text)
+    if not isinstance(rows, list) or len(rows) != 3 or any(
+            not isinstance(r, list) or len(r) != 5 for r in rows):
+        raise ValueError("Invalid inheritance program shape")
+    base = [number(v) for v in rows[0]]
+    inherited = sum(v is None for r in rows[1:] for v in r)
+    return [base] + [[base[j] if v is None else number(v)
+                     for j, v in enumerate(r)] for r in rows[1:]], inherited
+
+
+def parse_answer(text, mode):
+    if mode == "totals":
+        values = json_payload(text)
+        if not isinstance(values, list) or len(values) != 3:
+            raise ValueError("Expected three costs")
+        costs = [number(v, 10**9) for v in values]
+        return min(range(3), key=costs.__getitem__)
+    # Only an explicit terminal answer: plain label, bold or boxed.
+    # No inference from computed totals or the expected answer.
+    pattern = (r"(?:^|\n|\banswer is\s+|\banswer is:\s*)"
+               r"(?:FINAL:\s*)?(?:\\boxed\{([ABC])\}|\*\*([ABC])\*\*|([ABC]))\.?\s*$")
+    hit = re.search(pattern, text.strip())
+    if not hit:
+        raise ValueError("No explicit terminal answer")
+    return "ABC".index(next(v for v in hit.groups() if v is not None))
+
+
+def contrasts(rows):
+    return [[a-b for a, b in zip(row, rows[0])] for row in rows[1:]]
 
 
 def completion(url, model, prompt, limit):
@@ -126,15 +179,30 @@ def completion(url, model, prompt, limit):
     p, c = usage.get("prompt_tokens"), usage.get("completion_tokens")
     if type(p) is not int or type(c) is not int or min(p, c) < 0:
         raise RuntimeError("Local server did not report valid token usage")
-    return result["choices"][0]["message"]["content"] or "", p, c, elapsed
+    choice = result["choices"][0]
+    return choice["message"]["content"] or "", p, c, elapsed, choice.get("finish_reason")
 
 
 PROMPTS = {
-    "direct": "\nReturn only the letter of the lowest-cost option.",
-    "text": "\nShow your calculations, then finish with FINAL: A, B, or C.",
+    "direct": "\nAnswer with one letter only (A, B, or C). Do not show any calculation. Example answer: B",
+    "text": "\nUse the shortest exact calculation; cancel shared costs when helpful. Finish with FINAL: A, B, or C.",
     "strata": ("\nDo not calculate totals. Return only JSON: three rows in A,B,C order, "
                "each [fixed_cost, fuel_units, handling_units, inspection_units, transport_units]. "
                "An exact external runtime will choose the minimum."),
+    "totals": ("\nCalculate the three total costs in A,B,C order. Return only a JSON array "
+               "of three integers, for example [1000,2000,3000]. An external runtime selects the minimum."),
+    "inherit": ("\nCopy the options into a JSON array of three rows in A,B,C order. Each row is "
+                "[fixed_cost,fuel_units,handling_units,inspection_units,transport_units]. "
+                "Do not multiply or subtract. In B and C, use null for any field equal to the same "
+                "field of A; otherwise copy the actual number. "
+                "Example: A=[100,2,3,4,5], B=[120,2,3,4,6], C=[100,1,3,4,5] "
+                "becomes [[100,2,3,4,5],[120,null,null,null,6],[null,1,null,null,null]]. "
+                "Return only JSON."),
+    "contrast": ("\nDo not calculate totals. Return only JSON: two rows representing B minus A "
+                 "and C minus A respectively. Each row is [difference in fixed_cost, fuel_units, "
+                 "handling_units, inspection_units, transport_units], subtracting the corresponding "
+                 "coefficient of A from B or C, not multiplying by unit costs. "
+                 "An exact external runtime will choose the minimum."),
 }
 
 
@@ -144,52 +212,95 @@ def main():
     p.add_argument("--model")
     p.add_argument("--library", type=Path, default=Path("build/libstrata-necessity.so"))
     p.add_argument("--cases", type=int, default=12)
+    p.add_argument("--seed", type=int, default=4201)
+    p.add_argument("--shuffle", action="store_true")
+    p.add_argument("--modes", default="direct,text,totals,strata,inherit")
     p.add_argument("--max-tokens", type=int, default=512)
+    p.add_argument("--output", type=Path, help="New per-request JSONL audit file")
     p.add_argument("--self-test", action="store_true")
     args = p.parse_args()
     if args.cases < 1 or args.max_tokens < 1:
         p.error("Positive cases and token limit required")
+    modes_selected = args.modes.split(",")
+    if not modes_selected or len(set(modes_selected)) != len(modes_selected) or any(
+            m not in PROMPTS for m in modes_selected):
+        p.error("Unknown or duplicate mode")
     native = Native(args.library)
     if args.self_test:
         for _, rows, values, winner in cases(100):
             assert parse_program(json.dumps(rows)) == rows
             assert native.choose(rows, values)[0] == winner
-        print("Model probe self-test: 100 reference programs, zero decision mismatches")
+            relative = parse_program(json.dumps(contrasts(rows)), count=2)
+            assert native.choose([[0]*5] + relative, values)[0] == winner
+            inherited_rows = [rows[0]] + [[None if a == b else a for a, b in zip(r, rows[0])]
+                                         for r in rows[1:]]
+            expanded, _ = parse_inheritance(json.dumps(inherited_rows))
+            assert expanded == rows and native.choose(expanded, values)[0] == winner
+        print("Model probe self-test: 300 reference, contrast and inheritance programs; zero decision mismatches")
         return
     if not args.model:
         p.error("--model required unless running --self-test")
     totals = {m: {"correct": 0, "valid": 0, "prompt": 0, "completion": 0,
-                  "seconds": 0.0, "native_seconds": 0.0, "program_exact": 0} for m in PROMPTS}
-    for i, (q, gold, values, winner) in enumerate(cases(args.cases)):
-        modes = list(PROMPTS)
-        modes = modes[i % 3:] + modes[:i % 3]
+                  "seconds": 0.0, "native_seconds": 0.0, "program_exact": 0,
+                  "truncated": 0, "inherited_fields": 0} for m in modes_selected}
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.touch(exist_ok=False)
+    for i, (q, gold, values, winner) in enumerate(cases(args.cases, args.seed, args.shuffle)):
+        modes = list(modes_selected)
+        offset = i % len(modes)
+        modes = modes[offset:] + modes[:offset]
         for mode in modes:
-            text, prompt, generated, seconds = completion(
+            text, prompt, generated, seconds, finish = completion(
                 args.url, args.model, q + PROMPTS[mode], args.max_tokens)
             t = totals[mode]
             t["prompt"] += prompt
             t["completion"] += generated
             t["seconds"] += seconds
+            t["truncated"] += finish == "length"
+            answer = None
+            program_exact = None
+            native_seconds = 0.0
+            stats = None
+            inherited = 0
             try:
-                if mode == "strata":
-                    rows = parse_program(text)
-                    t["program_exact"] += rows == gold
+                if mode in ("strata", "contrast", "inherit"):
+                    if mode == "inherit":
+                        rows, inherited = parse_inheritance(text)
+                        t["inherited_fields"] += inherited
+                    else:
+                        rows = parse_program(text, 2 if mode == "contrast" else 3)
+                    program_exact = rows == (contrasts(gold) if mode == "contrast" else gold)
+                    t["program_exact"] += program_exact
+                    if mode == "contrast":
+                        rows = [[0]*5] + rows
                     start = perf_counter()
-                    answer, _ = native.choose(rows, values)
-                    t["native_seconds"] += perf_counter() - start
+                    answer, stats = native.choose(rows, values)
+                    native_seconds = perf_counter() - start
+                    t["native_seconds"] += native_seconds
                 else:
-                    pattern = r"\s*([ABC])\s*" if mode == "direct" else r"FINAL:\s*([ABC])\s*\.?\s*$"
-                    hit = re.fullmatch(pattern, text) if mode == "direct" else re.search(pattern, text)
-                    if not hit:
-                        raise ValueError("No valid final answer")
-                    answer = "ABC".index(hit.group(1))
+                    answer = parse_answer(text, mode)
                 t["valid"] += 1
                 t["correct"] += answer == winner
             except (ValueError, TypeError):
                 pass
-            print(f"{i+1}/{args.cases} {mode}: {generated} completion tokens", flush=True)
-    print(json.dumps({"cases": args.cases, "model": args.model, "results": totals}, indent=2))
-    print("Server-reported tokens; controlled cost tasks, not general reasoning. "
+            record = {"case": i+1, "mode": mode, "model": args.model,
+                      "question": q, "prompt_tokens": prompt, "completion_tokens": generated,
+                      "seconds": seconds, "native_seconds": native_seconds,
+                      "finish_reason": finish, "answer": answer, "expected": winner,
+                      "correct": answer == winner, "program_exact": program_exact, "inherited_fields": inherited,
+                      "output": text, "native_stats": (
+                          {name: getattr(stats, name) for name, _ in Stats._fields_}
+                          if stats is not None else None)}
+            if args.output:
+                with args.output.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(record) + "\n")
+            status = "correct" if answer == winner else "invalid" if answer is None else "wrong"
+            print(f"{i+1}/{args.cases} {mode}: {generated} completion tokens; {status}", flush=True)
+    for t in totals.values():
+        t["total_tokens"] = t["prompt"] + t["completion"]
+    print(json.dumps({"cases": args.cases, "seed": args.seed, "shuffled": args.shuffle, "model": args.model, "results": totals}, indent=2))
+    print("Token counts from inference backend; controlled cost tasks, not general reasoning. "
           "Compare accuracy and prompt+completion totals, not completion alone.")
 
 

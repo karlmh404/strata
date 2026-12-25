@@ -96,3 +96,42 @@ modification of transformer internals and not evidence of token savings.
 The program prompt is longer and may also generate more tokens than
 the direct-answer control. All invalid/inaccurate outputs must remain
 in the denominator when assessing token efficiency.
+
+## N95 reproduction and local-model pilot
+
+The Intel N95 run at a5e16b4 reproduced the decision tests and
+measured 1.404x, 1.434x and 1.330x against the fused baseline on
+the expensive 64, expensive 512 and expensive no-sharing workloads.
+Cheap cases remained slower (0.188x and 0.271x).
+The same Stories110M trace confirmed 0.784x, 0.750x and 0.639x for
+reversible groups 16, 32 and 64 versus packed FP32, respectively.
+Group 16 remains the default. These are separate controlled experiments,
+not language model token savings or end-to-end inference improvements.
+
+The pilot extends the model probe with a fourth control: a model emits
+only two contrast expressions (B-A and C-A) instead of all three
+candidate score expressions. This is the first test of explicitly
+representing cancellation at the model output boundary. A correct
+contrast program is independently checked against the known gold
+differences. The native runtime executes the relative score program
+with A anchored at zero. The textual comparison prompt requests the
+shortest exact calculation, rather than forcing long reasoning.
+
+    # Arch Linux: install llama-cpp using the system package manager.
+    bash benchmarks/release/model_pilot.sh
+
+This downloads the official Qwen2.5-1.5B-Instruct Q4_K_M GGUF (1.12 GB)
+from a pinned repository revision, checks SHA-256, builds the native
+runtime, and runs an eight-case, four-prompt pilot on a temporary
+loopback-only CPU server. Set STRATA_CASES to change the number of cases.
+The default four CPU threads and 2048-token context target the N95.
+The server is stopped on exit. Each raw request, output, token usage,
+correctness, program fidelity and native execution cost is saved in
+a local ignored JSONL file; summary and server logs are saved alongside.
+Invalid, incorrect and truncated outputs are counted in the denominator.
+The benchmark is intentionally small and narrowly structured. Comparing
+program emission against text does not isolate a breakthrough or prove
+general reasoning improvement, and the model's internal output projection
+is still the standard llama.cpp implementation. The actual model run
+must occur on the user's machine; development verified 200 reference
+program decisions and mocked HTTP/JSONL plumbing only.
