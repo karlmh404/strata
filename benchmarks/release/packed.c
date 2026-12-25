@@ -10,7 +10,13 @@
 #include <string.h>
 #include <time.h>
 
-enum { GROUP = 16, TILE = 32 };
+#ifndef STRATA_GROUP
+#define STRATA_GROUP 16
+#endif
+#if STRATA_GROUP != 16 && STRATA_GROUP != 32 && STRATA_GROUP != 64
+#error "Unsupported residual group"
+#endif
+enum { GROUP = STRATA_GROUP, TILE = 32 };
 typedef struct {
     int v, d, g;
     uint8_t *prefix, *base, *tail;
@@ -203,7 +209,7 @@ static int packed_dense(const float *w,const float *x,int v,int d,float *out) {
     return winner;
 }
 static void self_test(void) {
-    enum { V=32,D=32 };
+    enum { V=32,D=64 };
     float w[V*D],x[D],row[D],ref[V];
     double upper[V];
     uint32_t rng=12345;
@@ -283,6 +289,7 @@ int main(int argc,char **argv) {
         decisions++;
     }
     if(!decisions) fail("Empty trace");
+    printf("Residual group: %d\n",GROUP);
     printf("Bitwise weights: %zu; decisions: %zu; interval checks: %zu; mismatches: 0\n",n,decisions,decisions*v);
     printf("Packed storage: %zu bytes (%.3f x FP32); mean logical payload %.3f x FP32\n",h.bytes,(double)h.bytes/(n*4),(double)reads_total/(decisions*n*4));
     printf("Exact rows: mean %.2f; maximum %zu\n",(double)rows_total/decisions,maxrows);
