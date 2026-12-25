@@ -405,7 +405,10 @@ static void pair_bench(Transformer *model, Strata *s, Layout packed, Prompt *ite
            dw, PAIR_ROUNDS);
 }
 
-int main(int argc, char **argv) {
+#ifndef STRATA_COMPARE_MAIN
+#define STRATA_COMPARE_MAIN main
+#endif
+int STRATA_COMPARE_MAIN(int argc, char **argv) {
     if (argc != 3 || FLT_RADIX != 2 || FLT_MANT_DIG != 24 ||
         DBL_MANT_DIG != 53 || FLT_EVAL_METHOD != 0 ||
         fegetround() != FE_TONEAREST || (_mm_getcsr() & 0x8040)) {

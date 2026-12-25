@@ -27,3 +27,13 @@ Run benchmarks/real/stories42m.sh after applying the change to measure
 the effect on the same hardware. Candidate counts are not latency
 measurements, and these results do not establish an advantage over
 quantized inference engines or a reduction in generated token count.
+
+## Query-dependent bound results on Intel N95
+
+At commit 2e5274a, Stories42M retained zero token mismatches and zero
+bound violations in 6,144,000 interval checks. The worst exact row
+count fell from 22,895 to 28, the median from three to two and the mean
+from 369.526 to 2.870. Median paired projection speedup was 2.616x
+and decode speedup was 1.175x, both winning eight out of eight rounds.
+The packed and tiled median decoding rates were 24.67 and 29.16
+tokens/s respectively.
